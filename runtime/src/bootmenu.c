@@ -70,6 +70,8 @@ static bootmenu_key_t poll_console_iodevs(void)
 
     for (size_t i = 0; i < sizeof(console_devs) / sizeof(console_devs[0]); i++) {
         iodev_id_t id = console_devs[i];
+        if (!(iodev_get_usage(id) & USAGE_CONSOLE))
+            continue;
         iodev_handle_events(id);
         if (iodev_can_read(id) <= 0)
             continue;
@@ -187,12 +189,13 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
     u64 start_ticks = get_ticks();
     u32 last_pct = 100;
 
-    render_menu(selected, countdown_active ? 100U : 0U);
     printf("ghidora: bootmenu ready (default=%s, timeout=%ums)\n",
            bm_entries[selected].id, timeout_ms);
+    fb_set_active(false);
+    render_menu(selected, countdown_active ? 100U : 0U);
 
     if (timeout_ms == 0)
-        return selected;
+        goto done;
 
     for (;;) {
         bootmenu_key_t key = bootmenu_poll_key();
@@ -208,14 +211,14 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
                 printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
             } else if (key == BM_KEY_ENTER) {
                 printf("ghidora: bootmenu selected=%s reason=key\n", bm_entries[selected].id);
-                return selected;
+                goto done;
             } else if (key >= BM_KEY_1 && key <= BM_KEY_5) {
                 bootmenu_entry_t direct = (bootmenu_entry_t)(key - BM_KEY_1);
                 if (direct < BOOTMENU_ENTRY_COUNT && bm_entries[direct].enabled) {
                     selected = direct;
                     render_menu(selected, 0);
                     printf("ghidora: bootmenu selected=%s reason=direct\n", bm_entries[selected].id);
-                    return selected;
+                    goto done;
                 }
             }
             continue;
@@ -225,7 +228,7 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
             u64 elapsed_ms = ticks_to_msecs(get_ticks() - start_ticks);
             if (elapsed_ms >= timeout_ms) {
                 printf("ghidora: bootmenu selected=%s reason=timeout\n", bm_entries[selected].id);
-                return selected;
+                goto done;
             }
             u32 pct = (u32)(((timeout_ms - elapsed_ms) * 100U) / timeout_ms);
             if (pct + 5U <= last_pct) {
@@ -234,6 +237,10 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
             }
         }
     }
+
+done:
+    fb_set_active(true);
+    return selected;
 }
 
 bootmenu_entry_t bootmenu_run(void)
