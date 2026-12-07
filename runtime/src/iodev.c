@@ -325,6 +325,31 @@ void iodev_console_write(const void *buf, size_t length)
         spin_unlock(&console_lock);
 }
 
+size_t iodev_console_snapshot(char *out, size_t cap)
+{
+    if (!out || !cap)
+        return 0;
+
+    bool do_lock = mmu_active();
+    if (do_lock)
+        spin_lock(&console_lock);
+
+    size_t available = min(con_wp, (size_t)CONSOLE_BUFFER_SIZE);
+    size_t count = min(available, cap);
+    if (con_wp <= CONSOLE_BUFFER_SIZE) {
+        memcpy(out, con_buf, count);
+    } else {
+        size_t start = con_wp % CONSOLE_BUFFER_SIZE;
+        size_t tail = min(count, CONSOLE_BUFFER_SIZE - start);
+        memcpy(out, &con_buf[start], tail);
+        memcpy(out + tail, con_buf, count - tail);
+    }
+
+    if (do_lock)
+        spin_unlock(&console_lock);
+    return count;
+}
+
 void iodev_handle_events(iodev_id_t id)
 {
     bool do_lock = mmu_active();

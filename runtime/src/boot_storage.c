@@ -25,6 +25,7 @@
 int rust_load_image(const char *spec, void **image, size_t *size, bool *proxy_request, char *trial,
                     size_t trial_capacity);
 int rust_take_boot_trial(const char *uuid, char *buf, size_t capacity);
+int rust_dump_log(const char *uuid, const char *path, const void *data, size_t len);
 void rust_free_image(void *image, size_t size);
 
 static int boot_image_header(const void *data, size_t file_size, u64 *text_offset, u64 *image_size)
@@ -327,5 +328,27 @@ fail:
 fail_specs:
     free(fields);
     return -1;
+#endif
+}
+
+int boot_storage_dump_log(const char *uuid, const char *path, const void *data, size_t len,
+                          bool manage_nvme)
+{
+#ifndef CHAINLOADING
+    UNUSED(uuid);
+    UNUSED(path);
+    UNUSED(data);
+    UNUSED(len);
+    UNUSED(manage_nvme);
+    return -1;
+#else
+    if (!uuid || !path || !data || !len)
+        return -1;
+    if (manage_nvme && !nvme_init())
+        return -1;
+    int ret = rust_dump_log(uuid, path, data, len);
+    if (manage_nvme)
+        nvme_shutdown();
+    return ret;
 #endif
 }

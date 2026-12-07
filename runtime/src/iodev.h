@@ -68,6 +68,7 @@ void iodev_console_leave_nolock(void);
 void iodev_console_rewind(iodev_id_t id);
 void iodev_console_kick(void);
 void iodev_console_flush(void);
+size_t iodev_console_snapshot(char *out, size_t cap);
 
 iodev_usage_t iodev_get_usage(iodev_id_t id);
 void iodev_set_usage(iodev_id_t id, iodev_usage_t usage);

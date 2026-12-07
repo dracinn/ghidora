@@ -8,6 +8,7 @@
 #include "adt.h"
 #include "aic.h"
 #include "boot_options.h"
+#include "boot_storage.h"
 #include "chainload.h"
 #include "cpufreq.h"
 #include "debugport.h"
@@ -18,6 +19,7 @@
 #include "firmware.h"
 #include "gxf.h"
 #include "heapblock.h"
+#include "iodev.h"
 #include "j873.h"
 #include "kboot.h"
 #include "mcc.h"
@@ -184,6 +186,37 @@ bool stage1_recovery_window(void)
 }
 #endif
 
+#ifdef ESP_STAGE2
+static char ghidora_failure_log[8192];
+
+static void ghidora_boot_failure_halt(const char *reason) __attribute__((noreturn));
+static void ghidora_boot_failure_halt(const char *reason)
+{
+    wdt_disable();
+    fb_set_active(true);
+    printf("\n[ghidora] *** STAGE 2 BOOT FAILURE ***\n");
+    printf("[ghidora] %s\n", reason);
+
+    size_t n = iodev_console_snapshot(ghidora_failure_log, sizeof(ghidora_failure_log));
+    const char *uuid = payload_boot_esp_uuid();
+    int ret = uuid ? boot_storage_dump_log(uuid, "ghidora/logs/stage2-last.log",
+                                           ghidora_failure_log, n, true)
+                   : -1;
+    if (!ret)
+        printf("[ghidora] ESP log dump: OK (%lu bytes)\n", n);
+    else
+        printf("[ghidora] ESP log dump: FAILED (ret=%d)\n", ret);
+
+    printf("[ghidora] Pausing 15s (hold power button to shut down)...\n");
+    for (int i = 15; i >= 1; i--) {
+        printf("[ghidora] %d...\n", i);
+        iodev_console_flush();
+        mdelay(1000);
+    }
+    flush_and_reboot();
+}
+#endif
+
 void run_actions(void)
 {
     bool usb_up = false;
@@ -268,6 +301,9 @@ void run_actions(void)
     fb_set_active(true);
 
     printf("No valid payload found\n");
+#ifdef ESP_STAGE2
+    ghidora_boot_failure_halt("No valid payload found");
+#endif
     if (stage1_config_target())
         /* Shown on the panel: this is where a user without a USB host ends up. */
         printf("\nStage 1: could not start the configured Stage 2 from the EFI partition.\n"
@@ -493,7 +529,11 @@ void aura_main(void)
 
 next_stage:
     if (!next_stage.entry) {
+#ifdef ESP_STAGE2
+        ghidora_boot_failure_halt("No next stage entry");
+#else
         panic("Nothing to do!\n");
+#endif
     }
     if (smp_has_pending_calls()) {
         next_stage.entry = NULL;
@@ -506,11 +546,15 @@ next_stage:
         /* Shown on the panel, like the other proxy stops */
         fb_set_active(true);
         printf("NVMe handoff failed; returning to proxy\n");
+#ifdef ESP_STAGE2
+        ghidora_boot_failure_halt("NVMe handoff failed");
+#else
         if (!secboot_unrequested_proxy_allowed())
             flush_and_reboot();
         proxy_fallback("NVMe handoff failed");
         uartproxy_run(NULL);
         panic("NVMe handoff failed\n");
+#endif
     }
     usb_cdc_cleanup();
     exception_shutdown();
@@ -527,11 +571,15 @@ next_stage:
         if (display_shutdown(DCP_SLEEP_IF_EXTERNAL) < 0) {
             fb_set_active(true);
             printf("Display handoff failed; returning to proxy\n");
+#ifdef ESP_STAGE2
+            ghidora_boot_failure_halt("Display handoff failed");
+#else
             if (!secboot_unrequested_proxy_allowed())
                 flush_and_reboot();
             proxy_fallback("Display handoff failed");
             uartproxy_run(NULL);
             panic("Display handoff failed\n");
+#endif
         }
     }
 #ifdef USE_FB

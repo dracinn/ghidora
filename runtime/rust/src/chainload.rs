@@ -9,6 +9,7 @@ use crate::trial;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::min;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use fatfs::{FileSystem, FsOptions, Read};
 use uuid::Uuid;
@@ -24,6 +25,7 @@ pub enum Error {
     InvalidFile,
     OutOfMemory,
     UnexpectedEof,
+    WriteFailed,
 }
 
 impl From<fatfs::Error<nvme::Error>> for Error {
@@ -419,6 +421,123 @@ pub unsafe extern "C" fn rust_take_boot_trial(
     out[..line.len()].copy_from_slice(line.as_bytes());
     out[line.len()] = 0;
     0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_dump_log(
+    raw_uuid: *const c_char,
+    raw_path: *const c_char,
+    data: *const u8,
+    len: usize,
+) -> c_int {
+    if raw_uuid.is_null() || raw_path.is_null() || data.is_null() || len == 0 {
+        return -1;
+    }
+    let Some(uuid) = (unsafe { CStr::from_ptr(raw_uuid).to_str() })
+        .ok()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return -1;
+    };
+    let Ok(path) = (unsafe { CStr::from_ptr(raw_path).to_str() }) else {
+        return -1;
+    };
+    if !valid_fat_path(path) {
+        return -1;
+    }
+
+    let result = (|| -> Result<(), Error> {
+        let (fs, offset, sectors) = open_esp(uuid)?;
+        let root = fs.root_dir();
+        let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = if parent.is_empty() {
+            root.clone()
+        } else {
+            root.open_dir(parent)?
+        };
+        let mut matched = None;
+        for result in dir.iter() {
+            let entry = result?;
+            if entry.is_file() && entry.eq_name(file_name) {
+                if matched.is_some() {
+                    return Err(Error::AmbiguousFile);
+                }
+                matched = Some(entry);
+            }
+        }
+        let entry = matched.ok_or(Error::FileNotFound)?;
+        let file_size = entry.len() as usize;
+        if file_size < nvme::SECTOR_SIZE || file_size % nvme::SECTOR_SIZE != 0 {
+            return Err(Error::InvalidFile);
+        }
+
+        let mut file = entry.to_file();
+        let mut extents = Vec::new();
+        let mut extent_bytes = 0usize;
+        for result in file.extents() {
+            let extent = result?;
+            if extent.offset % nvme::SECTOR_SIZE as u64 != 0
+                || extent.size as usize % nvme::SECTOR_SIZE != 0
+            {
+                return Err(Error::InvalidFile);
+            }
+            let lba = extent.offset / nvme::SECTOR_SIZE as u64;
+            let count = extent.size as u64 / nvme::SECTOR_SIZE as u64;
+            if lba.checked_add(count).is_none_or(|end| end > sectors) {
+                return Err(Error::InvalidFile);
+            }
+            extent_bytes = extent_bytes
+                .checked_add(extent.size as usize)
+                .ok_or(Error::InvalidFile)?;
+            extents.push((lba, count));
+        }
+        if extent_bytes != file_size {
+            return Err(Error::InvalidFile);
+        }
+
+        let source = unsafe { core::slice::from_raw_parts(data, min(len, file_size)) };
+        let total_sectors = file_size / nvme::SECTOR_SIZE;
+        let mut source_offset = 0usize;
+        let mut sector_index = 0usize;
+        let mut block = nvme::alloc_sector_buf();
+        for (lba, count) in extents {
+            for extent_sector in 0..count {
+                block.0.fill(b' ');
+                let copy_len = min(
+                    nvme::SECTOR_SIZE,
+                    source.len().saturating_sub(source_offset),
+                );
+                block.0[..copy_len]
+                    .copy_from_slice(&source[source_offset..source_offset + copy_len]);
+                source_offset += copy_len;
+                if sector_index + 1 == total_sectors {
+                    block.0[nvme::SECTOR_SIZE - 1] = b'\n';
+                }
+                let absolute_lba = offset
+                    .checked_add(lba)
+                    .and_then(|start| start.checked_add(extent_sector))
+                    .ok_or(Error::InvalidFile)?;
+                if !unsafe {
+                    nvme::nvme_write(1, absolute_lba, block.0.as_ptr() as *const c_void)
+                } {
+                    return Err(Error::WriteFailed);
+                }
+                sector_index += 1;
+            }
+        }
+        if sector_index != total_sectors || !unsafe { nvme::nvme_flush(1) } {
+            return Err(Error::WriteFailed);
+        }
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            println!("ESP log dump failed: {:?}", err);
+            -1
+        }
+    }
 }
 
 #[no_mangle]

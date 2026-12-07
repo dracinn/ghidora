@@ -14,6 +14,7 @@
 #include "firmware.h"
 #include "heapblock.h"
 #include "bootmenu.h"
+#include "iodev.h"
 #include "kboot.h"
 #include "mitigations.h"
 #include "nvme.h"
@@ -67,6 +68,7 @@ static void *fdt = NULL;
 static int fdt_rank;
 static char *chainload_spec = NULL;
 static char *boot_spec = NULL;
+static char stage2_log_snapshot[8192];
 #ifdef SPTM_VIRT_ESP
 static char *macos_spec = NULL; /* macos=: boot macOS under SPTM-virt from the ESP */
 #endif
@@ -83,6 +85,20 @@ bool stage1_chained;
 #ifdef DEBUGUSB_PROXY
 bool stage1_window_passed;
 #endif
+
+const char *payload_boot_esp_uuid(void)
+{
+    static char uuid[37];
+
+    if (!boot_spec)
+        return NULL;
+    const char *separator = strchr(boot_spec, ';');
+    if (!separator || separator - boot_spec != 36)
+        return NULL;
+    memcpy(uuid, boot_spec, 36);
+    uuid[36] = 0;
+    return uuid;
+}
 
 /* Length of the "aura_<tag>" (or legacy "m1n1_<tag>") record header at p, or 0. */
 static size_t payload_record(const u8 *p, const u8 *tag, size_t tag_len)
@@ -693,6 +709,15 @@ int payload_run(void)
          * their endpoints stopped and RTKit running, before the device tree reports them. */
         if (chip_id == T8152 && display_shutdown(DCP_HANDOFF) < 0)
             printf("display: a DCP endpoint did not stop; Linux is told which\n");
+        if (boot_spec) {
+            const char *uuid = payload_boot_esp_uuid();
+            if (uuid) {
+                size_t n = iodev_console_snapshot(stage2_log_snapshot,
+                                                  sizeof(stage2_log_snapshot));
+                boot_storage_dump_log(uuid, "ghidora/logs/stage2-last.log", stage2_log_snapshot, n,
+                                      false);
+            }
+        }
         if (kboot_prepare_dt(fdt)) {
             printf("Failed to prepare FDT!\n");
             goto boot_failed;
