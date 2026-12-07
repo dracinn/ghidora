@@ -1,19 +1,26 @@
 /* SPDX-License-Identifier: MIT */
 
+#include "../build/build_cfg.h"
+
 #include <assert.h>
 #include <stdarg.h>
 
 #include "utils.h"
 #include "cpu_regs.h"
+#include "fb.h"
 #include "iodev.h"
 #include "smp.h"
 #include "sptm_virt.h"
 #include "types.h"
 #include "utils.h"
 #include "vsprintf.h"
+#include "wdt.h"
 #include "xnuboot.h"
 
 bool is_mac;
+#ifdef ESP_STAGE2
+bool ghidora_skip_reboot_pause = false;
+#endif
 
 static char ascii(char s)
 {
@@ -148,6 +155,22 @@ void flush_and_reboot(void)
         iodev_console_flush();
         while (1)
             sysop("wfe");
+    }
+#endif
+#ifdef ESP_STAGE2
+    if (!ghidora_skip_reboot_pause) {
+        ghidora_skip_reboot_pause = true;
+        wdt_disable();
+#ifdef USE_FB
+        fb_set_active(true);
+#endif
+        printf("\n[ghidora] Halt/panic — pausing 15s before reboot "
+               "(hold power to shut down)...\n");
+        for (int i = 15; i >= 1; i--) {
+            printf("[ghidora] %d...\n", i);
+            iodev_console_flush();
+            mdelay(1000);
+        }
     }
 #endif
     iodev_console_flush();

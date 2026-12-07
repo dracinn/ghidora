@@ -213,6 +213,7 @@ static void ghidora_boot_failure_halt(const char *reason)
         iodev_console_flush();
         mdelay(1000);
     }
+    ghidora_skip_reboot_pause = true;
     flush_and_reboot();
 }
 #endif

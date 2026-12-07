@@ -425,6 +425,9 @@ u64 ticks_to_usecs(u64 ticks);
 
 void reboot(void) __attribute__((noreturn));
 void flush_and_reboot(void) __attribute__((noreturn));
+#ifdef ESP_STAGE2
+extern bool ghidora_skip_reboot_pause;
+#endif
 
 u64 timeout_calculate(u32 usec);
 bool timeout_expired(u64 timeout);
