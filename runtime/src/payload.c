@@ -571,9 +571,11 @@ int payload_run(void)
     }
 
     if (boot_spec) {
+        printf("[ghidora] stage2: loading ESP boot spec: %s\n", boot_spec);
         cpufreq_payload_boost(true);
         int ret = boot_storage_load(boot_spec, &kernel, &fdt);
         cpufreq_payload_boost(false);
+        printf("[ghidora] stage2: boot_storage_load ret=%d kernel=%p fdt=%p\n", ret, kernel, fdt);
         if (ret) {
             next_stage.entry = NULL;
             return -1;
@@ -649,7 +651,10 @@ int payload_run(void)
         }
 
         {
+            printf("[ghidora] stage2: launching bootmenu (base bootargs: %s)\n",
+                   base_bootargs ? base_bootargs : "<none>");
             bootmenu_entry_t choice = bootmenu_run();
+            printf("[ghidora] stage2: bootmenu selected entry=%d\n", (int)choice);
             const char *extra = NULL;
             if (choice == BOOTMENU_ENTRY_ANDROID_RECOVERY)
                 extra = "androidboot.mode=recovery";
@@ -662,10 +667,11 @@ int payload_run(void)
                 else
                     snprintf(merged, sizeof(merged), "%s", extra);
                 if (kboot_set_chosen("bootargs", merged) < 0)
-                    printf("ghidora: failed to apply entry bootargs (%s)\n", extra);
+                    printf("[ghidora] failed to apply entry bootargs (%s)\n", extra);
                 else
-                    printf("ghidora: applied entry bootargs: %s\n", extra);
+                    printf("[ghidora] applied entry bootargs: %s\n", merged);
             }
+            printf("[ghidora] stage2: preparing FDT and handing off to kernel...\n");
         }
 
         if (config_lost)

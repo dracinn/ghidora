@@ -10,7 +10,7 @@ all: build
 build:
 	cp src/bootmenu.c runtime/src/bootmenu.c
 	cp src/bootmenu.h runtime/src/bootmenu.h
-	$(GMAKE) -C runtime -j$(NCPU) USE_CLANG=1 build/aura.bin
+	$(GMAKE) -C runtime -j$(NCPU) USE_CLANG=1 CHAINLOADING=1 ESP_STAGE2=1 build/aura.bin
 	mkdir -p build
 	cp runtime/build/aura.bin build/ghidora.bin
 	@ls -lh build/ghidora.bin
