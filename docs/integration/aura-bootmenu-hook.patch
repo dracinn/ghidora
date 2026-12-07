@@ -1,0 +1,33 @@
+diff --git a/Makefile b/Makefile
+index daf0242..9c6a437 100644
+--- a/Makefile
++++ b/Makefile
+@@ -295,7 +295,7 @@ OBJECTS := \
+ 	display.o display_route.o \
+ 	dockchannel_uart.o \
+ 	exception.o exception_asm.o \
+-	fb.o font.o font_retina.o \
++	fb.o font.o font_retina.o bootmenu.o \
+ 	fdt_disable.o \
+ 	firmware.o \
+ 	gxf.o gxf_asm.o \
+diff --git a/src/main.c b/src/main.c
+index b0881a2..e53981b 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -8,6 +8,7 @@
+ #include "adt.h"
+ #include "aic.h"
+ #include "boot_options.h"
++#include "bootmenu.h"
+ #include "chainload.h"
+ #include "cpufreq.h"
+ #include "debugport.h"
+@@ -376,6 +377,7 @@ static void j873g_run_proxy(void)
+         printf("Checking for payloads...\n");
+         if (payload_run() == 0) {
+             printf("Valid payload found\n");
++            bootmenu_run();
+             j873g_debugport_check();
+             return;
+         }
