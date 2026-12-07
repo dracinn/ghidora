@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "bootmenu.h"
 #include "fb.h"
-#include "stdio.h"
+#include "utils.h"
 #include "string.h"
 
 /* j313 panel: 2560x1664. Geometry scaled from the OpenBoot reference UI

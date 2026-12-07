@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+.PHONY: all build test clean
+
+NCPU := $(shell sysctl -n hw.ncpu 2>/dev/null || nproc)
+GMAKE := $(shell command -v gmake 2>/dev/null || echo $(MAKE))
+export PATH := /opt/homebrew/opt/rustup/bin:$(HOME)/.cargo/bin:$(PATH)
+
+all: build
+
+build:
+	$(GMAKE) -C runtime -j$(NCPU) USE_CLANG=1 build/aura.bin
+	mkdir -p build
+	cp runtime/build/aura.bin build/ghidora.bin
+	@ls -lh build/ghidora.bin
+
+test:
+	PYTHONPATH=. python3 -m unittest tests/test_ghidora_validate.py tests/test_esp_transaction.py -v
+
+clean:
+	$(GMAKE) -C runtime clean
+	rm -rf build
