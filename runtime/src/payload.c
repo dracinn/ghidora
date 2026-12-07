@@ -13,6 +13,7 @@
 #include "display.h"
 #include "firmware.h"
 #include "heapblock.h"
+#include "bootmenu.h"
 #include "kboot.h"
 #include "mitigations.h"
 #include "nvme.h"
@@ -633,6 +634,7 @@ int payload_run(void)
             kboot_set_chosen("apple,tso", "");
         }
 
+        const char *base_bootargs = NULL;
         for (size_t i = 0; i < chosen_cnt; i++) {
             char *val = memchr(chosen[i], '=', MAX_VAR_NAME + 1);
             char var[MAX_VAR_NAME + 1];
@@ -640,8 +642,30 @@ int payload_run(void)
             assert(val);
             memcpy(var, chosen[i], val - chosen[i]);
             var[val - chosen[i]] = 0; // Terminate var name
+            if (strcmp(var + 7, "bootargs") == 0)
+                base_bootargs = val + 1;
             if (kboot_set_chosen(var + 7, val + 1) < 0)
                 printf("Failed to kboot set %s\n", var + 7);
+        }
+
+        {
+            bootmenu_entry_t choice = bootmenu_run();
+            const char *extra = NULL;
+            if (choice == BOOTMENU_ENTRY_ANDROID_RECOVERY)
+                extra = "androidboot.mode=recovery";
+            else if (choice == BOOTMENU_ENTRY_ANDROID_SMOKE)
+                extra = "init=/bin/sh";
+            if (extra) {
+                char merged[1024];
+                if (base_bootargs && base_bootargs[0])
+                    snprintf(merged, sizeof(merged), "%s %s", base_bootargs, extra);
+                else
+                    snprintf(merged, sizeof(merged), "%s", extra);
+                if (kboot_set_chosen("bootargs", merged) < 0)
+                    printf("ghidora: failed to apply entry bootargs (%s)\n", extra);
+                else
+                    printf("ghidora: applied entry bootargs: %s\n", extra);
+            }
         }
 
         if (config_lost)

@@ -8,7 +8,6 @@
 #include "adt.h"
 #include "aic.h"
 #include "boot_options.h"
-#include "bootmenu.h"
 #include "chainload.h"
 #include "cpufreq.h"
 #include "debugport.h"
@@ -377,7 +376,6 @@ static void j873g_run_proxy(void)
         printf("Checking for payloads...\n");
         if (payload_run() == 0) {
             printf("Valid payload found\n");
-            bootmenu_run();
             j873g_debugport_check();
             return;
         }
