@@ -16,7 +16,7 @@ build:
 	@ls -lh build/ghidora.bin
 
 test:
-	PYTHONPATH=. python3 -m unittest tests/test_ghidora_validate.py tests/test_esp_transaction.py -v
+	PYTHONPATH=. python3 -m unittest tests/test_ghidora_validate.py tests/test_esp_transaction.py tests/test_ghidora_compose.py -v
 
 clean:
 	$(GMAKE) -C runtime clean
