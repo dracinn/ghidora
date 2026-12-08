@@ -178,10 +178,11 @@ def stage_esp_bundle(
     generation: int = 1,
     previous_generation: int | None = None,
     bootargs: str = "console=tty0 debug earlycon clk_ignore_unused pd_ignore_unused",
+    initramfs_esp_path: str = "evox/initramfs-android.img",
 ) -> dict[str, Any]:
     """Compose boot.bin (no u-boot) + stage a verified generation onto esp_root."""
     vars_text = (
-        f"boot={esp_partuuid.lower()};evox/Image;evox/j313.dtb;evox/initramfs-fox.img\n"
+        f"boot={esp_partuuid.lower()};evox/Image;evox/j313.dtb;{initramfs_esp_path}\n"
         f"chosen.bootargs={bootargs}\n"
     )
     prov = compose_direct_boot_bin(
@@ -196,7 +197,7 @@ def stage_esp_bundle(
     (src_tmp / "evox").mkdir(parents=True, exist_ok=True)
     shutil.copy2(kernel_path, src_tmp / "evox" / "Image")
     shutil.copy2(dtb_path, src_tmp / "evox" / "j313.dtb")
-    shutil.copy2(initramfs_path, src_tmp / "evox" / "initramfs-fox.img")
+    shutil.copy2(initramfs_path, src_tmp / "evox" / initramfs_esp_path.split("/")[-1])
 
     manifest = build_esp_manifest_v1(
         generation=generation,
