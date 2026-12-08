@@ -627,3 +627,14 @@ void fb_font_info(u8 **ptr, u32 *width, u32 *height)
     if (height)
         *height = console.font.height;
 }
+
+/* Exported for bmui: pixel format conversion matching the active display mode. */
+u32 fb_rgb2pixel(rgb_t c)
+{
+    return rgb2pixel(c);
+}
+
+rgb_t fb_pixel2rgb(u32 px)
+{
+    return pixel2rgb(px);
+}

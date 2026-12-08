@@ -279,6 +279,10 @@ static void draw_tile(int i, bool selected, u64 ticks_now)
 }
 
 static void fmt_uptime(char *out, size_t n, u64 ms);
+/* Latest-events tail for the boot view: last console lines, dimmed. */
+static void draw_event_tail(int x, int y, int lines_wanted);
+
+
 
 /* Shared top chrome: wordmark, centered tab strip, device pill, uptime. */
 static void draw_chrome(bm_view_t active, u64 boot_ticks)
@@ -405,6 +409,9 @@ static void render_boot(bootmenu_entry_t selected, u32 progress_pct, bool countd
     hx += bmui_text_width(1, "5") + S(24) + S(24);
     bmui_text(hx, hy, BMUI_MUTED, 1, "direct boot");
 
+    /* latest events between the detail panel and the hint strip */
+    draw_event_tail(S(64), L.detail_y + L.detail_h + S(40), 4);
+
     fb_update();
 }
 
@@ -446,6 +453,26 @@ static u32 log_line_color(const char *s, u32 len)
             return 0xf07d34;
     }
     return BMUI_FG2;
+}
+
+static void draw_event_tail(int x, int y, int lines_wanted)
+{
+    size_t n = iodev_console_snapshot(log_snap, sizeof(log_snap) - 1);
+    int total = log_split(n);
+    if (total <= 0)
+        return;
+    bmui_text(x, y, BMUI_DIM, 1, "latest events");
+    int line_h = bmui_font_height(1) + S(6);
+    int first = total - lines_wanted;
+    if (first < 0)
+        first = 0;
+    for (int i = first; i < total; i++) {
+        char tmp[140];
+        u32 len = log_line_len[i] < sizeof(tmp) - 1 ? log_line_len[i] : sizeof(tmp) - 1;
+        memcpy(tmp, log_snap + log_line_off[i], len);
+        tmp[len] = 0;
+        bmui_text(x, y + (i - first + 1) * line_h, log_line_color(tmp, len), 1, tmp);
+    }
 }
 
 /* scroll_off: lines above the tail (0 = follow newest) */
@@ -656,10 +683,10 @@ static void cursor_save_and_draw(int nx, int ny)
                             /* outline: black around edges, one px south-east */
                             if (px + 1 >= 0 && py + 1 >= 0 && px + 1 < (int)fb.width &&
                                 py + 1 < (int)fb.height)
-                                fb.ptr[(py + 1) * fb.stride + px + 1] = 0xff000000;
+                                fb.ptr[(py + 1) * fb.stride + px + 1] = fb_rgb2pixel((rgb_t){0, 0, 0});
                         } else {
                             if (px >= 0 && py >= 0 && px < (int)fb.width && py < (int)fb.height)
-                                fb.ptr[py * fb.stride + px] = 0xffffffff;
+                                fb.ptr[py * fb.stride + px] = fb_rgb2pixel((rgb_t){0xff, 0xff, 0xff});
                         }
                     }
             }

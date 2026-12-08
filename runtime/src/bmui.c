@@ -19,7 +19,8 @@ static inline void put_px(int x, int y, u32 rgb)
 {
     if (x < 0 || y < 0 || x >= (int)fb.width || y >= (int)fb.height)
         return;
-    fb.ptr[y * fb.stride + x] = rgb | 0xff000000;
+    rgb_t c = {(u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb};
+    fb.ptr[y * fb.stride + x] = fb_rgb2pixel(c);
 }
 
 /* alpha blend src over the existing pixel: a in 0..255 */
@@ -31,12 +32,13 @@ static inline void blend_px(int x, int y, u32 rgb, u32 a)
         put_px(x, y, rgb);
         return;
     }
-    u32 dst = fb.ptr[y * fb.stride + x];
+    rgb_t d = fb_pixel2rgb(fb.ptr[y * fb.stride + x]);
     u32 inv = 255 - a;
-    u32 r = (((rgb >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * inv) / 255;
-    u32 g = (((rgb >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * inv) / 255;
-    u32 b = ((rgb & 0xff) * a + (dst & 0xff) * inv) / 255;
-    fb.ptr[y * fb.stride + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+    rgb_t out;
+    out.r = (u8)((((rgb >> 16) & 0xff) * a + d.r * inv) / 255);
+    out.g = (u8)((((rgb >> 8) & 0xff) * a + d.g * inv) / 255);
+    out.b = (u8)(((rgb & 0xff) * a + d.b * inv) / 255);
+    fb.ptr[y * fb.stride + x] = fb_rgb2pixel(out);
 }
 
 /* ---- shapes ---- */
@@ -50,7 +52,8 @@ void bmui_fill(int x, int y, int w, int h, u32 rgb)
     if (y + h > (int)fb.height) h = (int)fb.height - y;
     if (w <= 0 || h <= 0)
         return;
-    u32 px = rgb | 0xff000000;
+    rgb_t rc = {(u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb};
+    u32 px = fb_rgb2pixel(rc);
     for (int row = y; row < y + h; row++) {
         u32 *p = fb.ptr + row * fb.stride + x;
         for (int col = 0; col < w; col++)
