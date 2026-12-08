@@ -403,6 +403,15 @@ static void spikbd_poll_once(void)
     if (pkt.flags != PACKET_FLAGS_READ || pkt.len == 0 || pkt.len > sizeof(pkt.data))
         return;
 
+    /* diagnostics: first N packets — device bytes + header fields, settles
+       whether trackpad traffic exists at all vs reassembly breakage */
+    static int pkt_dbg = 12;
+    if (pkt_dbg > 0 && pkt.len) {
+        pkt_dbg--;
+        printf("spikbd: pkt off=%u rem=%u len=%u d0=%02x d1=%02x\n",
+               (unsigned)pkt.offset, (unsigned)pkt.remaining, (unsigned)pkt.len,
+               pkt.data[0], pkt.len > 1 ? pkt.data[1] : 0);
+    }
     if (pkt.offset == 0)
         msglen = 0;
     if (msglen + pkt.len <= sizeof(msgbuf)) {
