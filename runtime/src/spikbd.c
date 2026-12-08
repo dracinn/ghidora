@@ -199,15 +199,22 @@ static int spikbd_init(void)
 
     /* Keyboard-controller enable/reset GPIO. Resolve from the ADT ipd node
        where possible; fall back to the j313 gpio0/pin-195 known answer. */
-    int ipd = adt_path_offset(adt, "/arm-io/spi3/ipd");
     struct adt_gpio_pin pin;
     bool have_pin = false;
-    if (ipd >= 0) {
-        const char *candidates[] = {"function-spien", "function-enable", "function-spien-gpios"};
+    /* j313 ADT carries function-spi_en on the hid-transport child; probe the
+       plausible node/property combinations in order. */
+    const char *nodes[] = {"/arm-io/spi3/hid-transport", "/arm-io/spi3/ipd",
+                           "/arm-io/dockchannel-mtp/mtp-transport/keyboard"};
+    const char *candidates[] = {"function-spi_en", "function-enable_cs", "function-spien",
+                                "function-enable"};
+    for (size_t ni = 0; ni < sizeof(nodes) / sizeof(nodes[0]) && !have_pin; ni++) {
+        int node = adt_path_offset(adt, nodes[ni]);
+        if (node < 0)
+            continue;
         for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-            if (adt_gpio_function_pin(adt, ipd, candidates[i], &pin) == 0) {
+            if (adt_gpio_function_pin(adt, node, candidates[i], &pin) == 0) {
                 have_pin = true;
-                printf("spikbd: enable pin from ADT %s\n", candidates[i]);
+                printf("spikbd: enable pin from %s %s\n", nodes[ni], candidates[i]);
                 break;
             }
         }
