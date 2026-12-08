@@ -40,6 +40,7 @@ void fb_init(bool clear);
 void fb_shutdown(bool restore_logo);
 void fb_reinit(void);
 void fb_update(void);
+void fb_update_rows(u32 y, u32 h);
 void fb_set_active(bool active);
 
 void fb_blit(u32 x, u32 y, u32 w, u32 h, void *data, u32 stride, pix_fmt_t format);

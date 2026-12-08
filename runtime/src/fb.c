@@ -133,7 +133,7 @@ void fb_update(void)
     memcpy128(fb.hwptr, fb.ptr, fb.size);
 }
 
-static void fb_update_rows(u32 y, u32 h)
+void fb_update_rows(u32 y, u32 h)
 {
     if (y >= fb.height || !h)
         return;
@@ -614,4 +614,16 @@ void fb_reinit(void)
     fb_display_logo();
     iodev_console_rewind(IODEV_FB);
     fb_set_active(active);
+}
+
+/* Exported for bmui: the active console font bitmap (grayscale intensity,
+ * one byte per pixel, glyphs 0x20..0x7f in row-major order). */
+void fb_font_info(u8 **ptr, u32 *width, u32 *height)
+{
+    if (ptr)
+        *ptr = console.initialized ? console.font.ptr : NULL;
+    if (width)
+        *width = console.font.width;
+    if (height)
+        *height = console.font.height;
 }
