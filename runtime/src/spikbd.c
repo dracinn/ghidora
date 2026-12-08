@@ -90,6 +90,10 @@ struct kbd_report {
 #define KC_UP       0x52
 #define KC_1        0x1e
 #define KC_5        0x22
+#define KC_TAB      0x2b
+#define KC_F1       0x3a
+#define KC_F2       0x3b
+#define KC_F3       0x3c
 
 static u64 spi_base = 0;
 static struct kbd_report kbd_prev;
@@ -266,7 +270,12 @@ static bootmenu_key_t keycode_to_bm(u8 kc)
     if (kc == KC_LEFT)  return BM_KEY_LEFT;
     if (kc == KC_RIGHT) return BM_KEY_RIGHT;
     if (kc == KC_ENTER) return BM_KEY_ENTER;
-    if (kc == KC_ESC)   return BM_KEY_LEFT; /* esc steps back, same as left in this menu */
+    if (kc == KC_ESC)   return BM_KEY_ESC;
+    if (kc == KC_UP)    return BM_KEY_UP;
+    if (kc == KC_DOWN)  return BM_KEY_DOWN;
+    if (kc == KC_TAB)   return BM_KEY_TAB;
+    if (kc >= KC_F1 && kc <= KC_F3)
+        return (bootmenu_key_t)(BM_KEY_F1 + (kc - KC_F1));
     if (kc >= KC_1 && kc <= KC_5)
         return (bootmenu_key_t)(BM_KEY_1 + (kc - KC_1));
     return BM_KEY_NONE;
@@ -286,6 +295,7 @@ static bootmenu_key_t kbd_pending = BM_KEY_NONE;
 static s32 tp_acc_dx, tp_acc_dy;
 static bool tp_button, tp_pressed, tp_released, tp_seen;
 static u32 tp_debug_left = 8;
+static u32 tp_report_count;
 
 static void decode_keyboard(const u8 *data, u32 len)
 {
@@ -295,7 +305,8 @@ static void decode_keyboard(const u8 *data, u32 len)
     if (rep->reportid != KBD_REPORT_ID)
         return;
 
-    static const u8 watch[] = {KC_LEFT, KC_RIGHT, KC_ENTER, KC_ESC,
+    static const u8 watch[] = {KC_LEFT, KC_RIGHT, KC_ENTER, KC_ESC, KC_UP, KC_DOWN, KC_TAB,
+                               KC_F1, KC_F2, KC_F3,
                                KC_1, KC_1 + 1, KC_1 + 2, KC_1 + 3, KC_5};
     for (size_t i = 0; i < sizeof(watch); i++) {
         if (key_in_report(rep, watch[i]) && !key_in_report(&kbd_prev, watch[i])) {
@@ -318,6 +329,7 @@ static void decode_trackpad(const u8 *data, u32 len)
     u8 numf = data[TP_OFF_NUMFING];
     u8 clicked = data[TP_OFF_CLICKED];
 
+    tp_report_count++;
     if (!tp_seen) {
         tp_seen = true;
         printf("spikbd: trackpad report seen (len=%lu fingers=%u)\n", (unsigned long)len, numf);
@@ -436,4 +448,19 @@ bool bootmenu_hid_poll_pointer(bootmenu_pointer_t *out)
     tp_pressed = false;
     tp_released = false;
     return true;
+}
+
+/* ---- status for the system view ---- */
+
+void spikbd_status(int *kbd_live, int *tp_live, u32 *tp_reports)
+{
+    static int init_seen;
+    if (kbd_live)
+        *kbd_live = spikbd_ensure_init() > 0 ? 1 : (init_seen ? -1 : 0);
+    if (spikbd_ensure_init() > 0)
+        init_seen = 1;
+    if (tp_live)
+        *tp_live = tp_seen ? 1 : 0;
+    if (tp_reports)
+        *tp_reports = tp_report_count;
 }

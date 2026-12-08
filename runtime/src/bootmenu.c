@@ -124,10 +124,16 @@ static bootmenu_key_t poll_console_iodevs(void)
                 return BM_KEY_LEFT;
             if (ch == 'C')
                 return BM_KEY_RIGHT;
+            if (ch == 'A')
+                return BM_KEY_UP;
+            if (ch == 'B')
+                return BM_KEY_DOWN;
             continue;
         }
 
         switch (ch) {
+            case '\t':
+                return BM_KEY_TAB;
             case '\r':
             case '\n':
             case ' ':
@@ -221,6 +227,17 @@ static void layout_compute(void)
     L.bar_y = L.bootbtn_y + L.bootbtn_h + S(28);
 }
 
+/* ---- views ---- */
+
+typedef enum {
+    BM_VIEW_BOOT = 0,
+    BM_VIEW_LOGS,
+    BM_VIEW_SYSTEM,
+    BM_VIEW_COUNT
+} bm_view_t;
+
+void spikbd_status(int *kbd_live, int *tp_live, u32 *tp_reports);
+
 /* ---- drawing ---- */
 
 static void draw_tile(int i, bool selected, u64 ticks_now)
@@ -261,23 +278,34 @@ static void draw_tile(int i, bool selected, u64 ticks_now)
     }
 }
 
-static void fmt_uptime(char *out, size_t n, u64 ms)
-{
-    u32 s = (u32)(ms / 1000);
-    snprintf(out, n, "T+%02u:%02u", s / 60, s % 60);
-}
+static void fmt_uptime(char *out, size_t n, u64 ms);
 
-static void render_frame(bootmenu_entry_t selected, u32 progress_pct, bool countdown,
-                         u64 boot_ticks)
+/* Shared top chrome: wordmark, centered tab strip, device pill, uptime. */
+static void draw_chrome(bm_view_t active, u64 boot_ticks)
 {
-    /* page background */
-    bmui_vgrad(0, 0, fb.width, fb.height, BMUI_BG_TOP, BMUI_BG_BOT);
-
-    /* ---- top chrome ---- */
     int tb_y = S(36);
     bmui_text(S(64), tb_y, BMUI_FG2, 1, "ghidora");
     bmui_text(S(64) + bmui_text_width(1, "ghidora") - bmui_text_width(1, "ora"), tb_y, BMUI_BRAND,
               1, "ora");
+
+    /* tab strip, centered */
+    static const char *tab_names[BM_VIEW_COUNT] = {"Boot", "Logs", "System"};
+    static const char *tab_keys[BM_VIEW_COUNT] = {"F1", "F2", "F3"};
+    int tw = S(150), th = bmui_font_height(1) + S(22), tgap = S(10);
+    int strip_w = BM_VIEW_COUNT * tw + (BM_VIEW_COUNT - 1) * tgap;
+    int sx = ((int)fb.width - strip_w) / 2;
+    for (int i = 0; i < BM_VIEW_COUNT; i++) {
+        int tx = sx + i * (tw + tgap);
+        bool on = ((bm_view_t)i == active);
+        bmui_rrect_fill(tx, tb_y - S(10), tw, th, th / 2, on ? BMUI_SURF3 : BMUI_SURF);
+        bmui_rrect_outline(tx, tb_y - S(10), tw, th, th / 2, 1, on ? BMUI_BORDER_HI : BMUI_BORDER);
+        int label_w = bmui_text_width(1, tab_names[i]);
+        int key_w = bmui_text_width(1, tab_keys[i]);
+        int inner = label_w + S(10) + key_w;
+        int lx = tx + (tw - inner) / 2;
+        bmui_text(lx, tb_y, on ? BMUI_FG : BMUI_DIM, 1, tab_names[i]);
+        bmui_text(lx + label_w + S(10), tb_y, BMUI_DIM, 1, tab_keys[i]);
+    }
 
     char up[16];
     fmt_uptime(up, sizeof(up), ticks_to_msecs(get_ticks() - boot_ticks));
@@ -291,6 +319,21 @@ static void render_frame(bootmenu_entry_t selected, u32 progress_pct, bool count
     bmui_rrect_fill(dx, tb_y - S(8), dw, bmui_font_height(1) + S(16), S(18), BMUI_SURF);
     bmui_rrect_outline(dx, tb_y - S(8), dw, bmui_font_height(1) + S(16), S(18), 1, BMUI_BORDER);
     bmui_text(dx + S(18), tb_y, BMUI_MUTED, 1, dev);
+}
+
+static void fmt_uptime(char *out, size_t n, u64 ms)
+{
+    u32 s = (u32)(ms / 1000);
+    snprintf(out, n, "T+%02u:%02u", s / 60, s % 60);
+}
+
+static void render_boot(bootmenu_entry_t selected, u32 progress_pct, bool countdown,
+                        u64 boot_ticks, bm_view_t active)
+{
+    /* page background */
+    bmui_vgrad(0, 0, fb.width, fb.height, BMUI_BG_TOP, BMUI_BG_BOT);
+
+    draw_chrome(active, boot_ticks);
 
     /* ---- title ---- */
     bmui_text_center((int)fb.width / 2, L.title_y, BMUI_FG, 2, "Choose an operating system");
@@ -363,6 +406,201 @@ static void render_frame(bootmenu_entry_t selected, u32 progress_pct, bool count
     bmui_text(hx, hy, BMUI_MUTED, 1, "direct boot");
 
     fb_update();
+}
+
+/* ---- logs view ---- */
+
+#define LOG_SNAP_CAP 32768
+static char log_snap[LOG_SNAP_CAP];
+#define LOG_MAX_LINES 1200
+static u32 log_line_off[LOG_MAX_LINES];
+static u32 log_line_len[LOG_MAX_LINES];
+
+/* split snapshot into lines, returns count; offsets relative to log_snap */
+static int log_split(size_t n)
+{
+    int lines = 0;
+    u32 start = 0;
+    for (u32 i = 0; i < n && lines < LOG_MAX_LINES; i++) {
+        if (log_snap[i] == '\n') {
+            log_line_off[lines] = start;
+            log_line_len[lines] = i - start;
+            lines++;
+            start = i + 1;
+        }
+    }
+    if (start < n && lines < LOG_MAX_LINES) {
+        log_line_off[lines] = start;
+        log_line_len[lines] = (u32)n - start;
+        lines++;
+    }
+    return lines;
+}
+
+static u32 log_line_color(const char *s, u32 len)
+{
+    for (u32 i = 0; i + 4 < len; i++) {
+        if (!memcmp(s + i, "fail", 4) || !memcmp(s + i, "error", 5) || !memcmp(s + i, "ERROR", 5))
+            return 0xf85149;
+        if (!memcmp(s + i, "warn", 4) || !memcmp(s + i, "WARN", 4))
+            return 0xf07d34;
+    }
+    return BMUI_FG2;
+}
+
+/* scroll_off: lines above the tail (0 = follow newest) */
+static void render_logs(bm_view_t active, u64 boot_ticks, int scroll_off)
+{
+    bmui_vgrad(0, 0, fb.width, fb.height, BMUI_BG_TOP, BMUI_BG_BOT);
+    draw_chrome(active, boot_ticks);
+
+    size_t n = iodev_console_snapshot(log_snap, sizeof(log_snap) - 1);
+    int total = log_split(n);
+
+    int hy = S(150);
+    bmui_text(S(64), hy, BMUI_FG, 2, "Logs");
+    char stats[64];
+    snprintf(stats, sizeof(stats), "%d lines - console ring - %s", total,
+             scroll_off == 0 ? "following" : "scrolled");
+    bmui_text(S(64) + bmui_text_width(2, "Logs") + S(40), hy + bmui_font_height(1),
+              BMUI_MUTED, 1, stats);
+
+    int line_h = bmui_font_height(1) + S(6);
+    int top = hy + bmui_font_height(2) + S(40);
+    int bottom = (int)fb.height - S(110);
+    int visible = (bottom - top) / line_h;
+    if (visible < 1)
+        visible = 1;
+
+    int end = total - scroll_off; /* one past last visible line */
+    if (end > total)
+        end = total;
+    if (end < 0)
+        end = 0;
+    int start = end - visible;
+    if (start < 0)
+        start = 0;
+
+    int fw = 0;
+    {
+        u8 *fp; u32 fwid, fh;
+        extern void fb_font_info(u8 **ptr, u32 *width, u32 *height);
+        fb_font_info(&fp, &fwid, &fh);
+        fw = (int)fwid;
+    }
+    int max_cols = fw > 0 ? ((int)fb.width - S(128)) / fw : 140;
+    for (int row = start; row < end; row++) {
+        int y = top + (row - start) * line_h;
+        u32 len = log_line_len[row];
+        char tmp[200];
+        u32 cp = len < sizeof(tmp) - 1 ? len : sizeof(tmp) - 1;
+        if ((int)cp > max_cols)
+            cp = (u32)max_cols;
+        memcpy(tmp, log_snap + log_line_off[row], cp);
+        tmp[cp] = 0;
+        u32 col = log_line_color(tmp, cp);
+        bmui_text(S(64), y, col, 1, tmp);
+    }
+
+    /* scrollbar hint: proportion indicator on the right edge */
+    if (total > visible) {
+        int track_x = (int)fb.width - S(48);
+        int track_h = bottom - top;
+        bmui_rrect_fill(track_x, top, S(8), track_h, S(4), BMUI_SURF3);
+        int thumb_h = track_h * visible / total;
+        if (thumb_h < S(20))
+            thumb_h = S(20);
+        int thumb_y = top + (track_h - thumb_h) * start / (total - visible);
+        bmui_rrect_fill(track_x, thumb_y, S(8), thumb_h, S(4), BMUI_BORDER_HI);
+    }
+
+    int fy = (int)fb.height - S(90);
+    bmui_text(S(64), fy, BMUI_DIM, 1, "up/down scroll - end: down at tail - tab: next view - esc: boot");
+}
+
+/* ---- system view ---- */
+
+static void sys_card(int x, int y, int w, int h, const char *title, u32 status_col,
+                     const char **labels, const char **values, int nrows)
+{
+    bmui_rrect_fill(x, y, w, h, S(18), BMUI_SURF);
+    bmui_rrect_outline(x, y, w, h, S(18), 1, BMUI_BORDER);
+    int tx = x + S(36), ty = y + S(30);
+    bmui_text(tx, ty, BMUI_FG, 1, title);
+    if (status_col)
+        bmui_circle_fill(x + w - S(48), ty + bmui_font_height(1) / 2, S(8), status_col);
+    for (int i = 0; i < nrows; i++) {
+        int ry = ty + (i + 1) * (bmui_font_height(1) + S(16));
+        if (ry + bmui_font_height(1) > y + h - S(16))
+            break;
+        bmui_text(tx, ry, BMUI_MUTED, 1, labels[i]);
+        bmui_text(tx + S(320), ry, BMUI_FG2, 1, values[i]);
+    }
+}
+
+static void render_system(bm_view_t active, u64 boot_ticks)
+{
+    bmui_vgrad(0, 0, fb.width, fb.height, BMUI_BG_TOP, BMUI_BG_BOT);
+    draw_chrome(active, boot_ticks);
+
+    int hy = S(150);
+    bmui_text(S(64), hy, BMUI_FG, 2, "System");
+    bmui_text(S(64) + bmui_text_width(2, "System") + S(40), hy + bmui_font_height(1), BMUI_MUTED,
+              1, "live hardware state - refreshes while visible");
+
+    int cw = ((int)fb.width - S(128) - S(48)) / 2;
+    int ch = S(400);
+    int x0 = S(64), x1 = x0 + cw + S(48);
+    int y0 = hy + bmui_font_height(2) + S(40);
+    int y1 = y0 + ch + S(40);
+
+    {
+        static const char *labels[] = {"Model", "SoC", "CPU", "Boot chain"};
+        static const char *values[] = {"MacBookAir10,1", "Apple M1 (T8103) j313",
+                                       "8 cores - 4P + 4E", "m1n1 > ghidora direct"};
+        sys_card(x0, y0, cw, ch, "Machine", 0x3fb950, labels, values, 4);
+    }
+
+    {
+        char res[40], stride_s[40], depth_s[40], scale_s[40];
+        snprintf(res, sizeof(res), "%u x %u", fb.width, fb.height);
+        snprintf(stride_s, sizeof(stride_s), "%u bytes", fb.stride * 4);
+        snprintf(depth_s, sizeof(depth_s), "%u bpp", fb.depth & 0xff);
+        snprintf(scale_s, sizeof(scale_s), "%u%% of design", sc_mille / 10);
+        static const char *labels[] = {"Mode", "Stride", "Depth", "UI scale"};
+        const char *values[] = {res, stride_s, depth_s, scale_s};
+        sys_card(x1, y0, cw, ch, "Display", 0x3fb950, labels, values, 4);
+    }
+
+    {
+        int kbd = 0, tp = 0;
+        u32 tp_reports = 0;
+        spikbd_status(&kbd, &tp, &tp_reports);
+        char cnt_s[40];
+        snprintf(cnt_s, sizeof(cnt_s), "%u reports", tp_reports);
+        static const char *labels[] = {"Keyboard (spi3)", "Trackpad (spi3)", "Trackpad traffic",
+                                       "Console input"};
+        const char *values[] = {kbd > 0 ? "live" : "init pending/failed",
+                                tp > 0 ? "live" : "no reports yet", cnt_s, "uart/usb-cdc"};
+        sys_card(x0, y1, cw, ch, "Input devices", tp > 0 ? 0x3fb950 : 0xf07d34, labels, values, 4);
+    }
+
+    {
+        int enabled = 0;
+        for (int i = 0; i < BOOTMENU_ENTRY_COUNT; i++)
+            if (bm_entries[i].enabled)
+                enabled++;
+        char ent[40], tmo[40];
+        snprintf(ent, sizeof(ent), "%d enabled / %d total", enabled, BOOTMENU_ENTRY_COUNT);
+        snprintf(tmo, sizeof(tmo), "%u ms", BOOTMENU_DEFAULT_TIMEOUT_MS);
+        static const char *labels[] = {"Entries", "Auto-boot timeout", "Default", "Spec"};
+        const char *values[] = {ent, tmo, bm_entries[BOOTMENU_ENTRY_ANDROID].id,
+                                "evox/Image + j313.dtb"};
+        sys_card(x1, y1, cw, ch, "Boot menu", 0x3fb950, labels, values, 4);
+    }
+
+    int fy = (int)fb.height - S(90);
+    bmui_text(S(64), fy, BMUI_DIM, 1, "tab: next view - esc: boot");
 }
 
 /* ---- cursor ---- */
@@ -458,30 +696,49 @@ static int tile_at(int px, int py)
 bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
 {
     bootmenu_entry_t selected = BOOTMENU_ENTRY_ANDROID;
+    bm_view_t view = BM_VIEW_BOOT;
+    int logs_scroll = 0;
     bool countdown_active = (timeout_ms > 0);
     u64 start_ticks = get_ticks();
     u32 last_pct = 100;
+    u64 last_live_refresh = 0;
 
     printf("ghidora: bootmenu ready (default=%s, timeout=%ums)\n", bm_entries[selected].id,
            timeout_ms);
     fb_set_active(false);
     layout_compute();
-    render_frame(selected, countdown_active ? 100U : 0U, countdown_active, start_ticks);
 
     /* pointer state */
     int ptr_x = (int)fb.width / 2, ptr_y = (int)fb.height / 2;
     bool pointer_alive = false;
     bootmenu_pointer_t pev;
 
+#define REPAINT()                                                                             \
+    do {                                                                                      \
+        cursor_drawn = false;                                                                 \
+        if (view == BM_VIEW_BOOT) {                                                           \
+            render_boot(selected, countdown_active ? last_pct : 0, countdown_active,          \
+                        start_ticks, view);                                                   \
+        } else if (view == BM_VIEW_LOGS) {                                                    \
+            render_logs(view, start_ticks, logs_scroll);                                      \
+            fb_update();                                                                      \
+        } else {                                                                              \
+            render_system(view, start_ticks);                                                 \
+            fb_update();                                                                      \
+        }                                                                                     \
+    } while (0)
+
     if (timeout_ms == 0)
         goto done;
+
+    REPAINT();
 
     for (;;) {
         bootmenu_key_t key = bootmenu_poll_key();
         bool need_repaint = false;
         bool interacted = false;
 
-        /* pointer polling: motion + clicks */
+        /* pointer: motion + clicks, meaningful on the boot view */
         if (bootmenu_hid_poll_pointer(&pev)) {
             if (!pointer_alive) {
                 pointer_alive = true;
@@ -503,77 +760,106 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
             if (pev.button || pev.pressed)
                 interacted = true;
 
-            /* hover focuses tiles */
-            int hot = tile_at(ptr_x, ptr_y);
-            if (hot >= 0 && bm_entries[hot].enabled && (bootmenu_entry_t)hot != selected) {
-                selected = (bootmenu_entry_t)hot;
-                need_repaint = true;
-                printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
-            }
-
-            if (pev.pressed) {
-                countdown_active = false;
-                if (hot >= 0 && bm_entries[hot].enabled) {
-                    if ((bootmenu_entry_t)hot == selected) {
-                        printf("ghidora: bootmenu selected=%s reason=click\n",
+            if (view == BM_VIEW_BOOT) {
+                int hot = tile_at(ptr_x, ptr_y);
+                if (hot >= 0 && bm_entries[hot].enabled && (bootmenu_entry_t)hot != selected) {
+                    selected = (bootmenu_entry_t)hot;
+                    need_repaint = true;
+                    printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
+                }
+                if (pev.pressed) {
+                    countdown_active = false;
+                    if (hot >= 0 && bm_entries[hot].enabled) {
+                        if ((bootmenu_entry_t)hot == selected) {
+                            printf("ghidora: bootmenu selected=%s reason=click\n",
+                                   bm_entries[selected].id);
+                            goto done;
+                        }
+                        selected = (bootmenu_entry_t)hot;
+                        need_repaint = true;
+                    }
+                    if (in_rect(ptr_x, ptr_y, L.bootbtn_x, L.bootbtn_y, L.bootbtn_w,
+                                L.bootbtn_h) &&
+                        bm_entries[selected].enabled) {
+                        printf("ghidora: bootmenu selected=%s reason=button\n",
                                bm_entries[selected].id);
                         goto done;
                     }
-                    selected = (bootmenu_entry_t)hot;
-                    need_repaint = true;
                 }
-                if (in_rect(ptr_x, ptr_y, L.bootbtn_x, L.bootbtn_y, L.bootbtn_w, L.bootbtn_h) &&
-                    bm_entries[selected].enabled) {
-                    printf("ghidora: bootmenu selected=%s reason=button\n",
-                           bm_entries[selected].id);
-                    goto done;
-                }
+            } else if (pev.pressed) {
+                countdown_active = false;
             }
         }
 
         if (key != BM_KEY_NONE) {
             countdown_active = false;
             interacted = true;
-            if (key == BM_KEY_LEFT) {
-                int idx = (int)selected;
-                for (int step = 0; step < BOOTMENU_ENTRY_COUNT; step++) {
-                    idx = (idx - 1 + BOOTMENU_ENTRY_COUNT) % BOOTMENU_ENTRY_COUNT;
-                    if (bm_entries[idx].enabled)
-                        break;
-                }
-                selected = (bootmenu_entry_t)idx;
+
+            /* global view navigation first */
+            if (key == BM_KEY_TAB) {
+                view = (bm_view_t)(((int)view + 1) % BM_VIEW_COUNT);
+                printf("ghidora: bootmenu view=%d\n", (int)view);
                 need_repaint = true;
-                printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
-            } else if (key == BM_KEY_RIGHT) {
-                int idx = (int)selected;
-                for (int step = 0; step < BOOTMENU_ENTRY_COUNT; step++) {
-                    idx = (idx + 1) % BOOTMENU_ENTRY_COUNT;
-                    if (bm_entries[idx].enabled)
-                        break;
+            } else if (key >= BM_KEY_F1 && key <= BM_KEY_F3) {
+                bm_view_t target = (bm_view_t)(key - BM_KEY_F1);
+                if (target != view) {
+                    view = target;
+                    printf("ghidora: bootmenu view=%d\n", (int)view);
+                    need_repaint = true;
                 }
-                selected = (bootmenu_entry_t)idx;
+            } else if (key == BM_KEY_ESC && view != BM_VIEW_BOOT) {
+                view = BM_VIEW_BOOT;
                 need_repaint = true;
-                printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
-            } else if (key == BM_KEY_ENTER) {
-                printf("ghidora: bootmenu selected=%s reason=key\n", bm_entries[selected].id);
-                goto done;
-            } else if (key >= BM_KEY_1 && key <= BM_KEY_5) {
-                bootmenu_entry_t direct = (bootmenu_entry_t)(key - BM_KEY_1);
-                if (direct < BOOTMENU_ENTRY_COUNT && bm_entries[direct].enabled) {
-                    selected = direct;
-                    printf("ghidora: bootmenu selected=%s reason=direct\n",
-                           bm_entries[selected].id);
+            } else if (view == BM_VIEW_BOOT) {
+                if (key == BM_KEY_LEFT) {
+                    int idx = (int)selected;
+                    for (int step = 0; step < BOOTMENU_ENTRY_COUNT; step++) {
+                        idx = (idx - 1 + BOOTMENU_ENTRY_COUNT) % BOOTMENU_ENTRY_COUNT;
+                        if (bm_entries[idx].enabled)
+                            break;
+                    }
+                    selected = (bootmenu_entry_t)idx;
+                    need_repaint = true;
+                    printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
+                } else if (key == BM_KEY_RIGHT) {
+                    int idx = (int)selected;
+                    for (int step = 0; step < BOOTMENU_ENTRY_COUNT; step++) {
+                        idx = (idx + 1) % BOOTMENU_ENTRY_COUNT;
+                        if (bm_entries[idx].enabled)
+                            break;
+                    }
+                    selected = (bootmenu_entry_t)idx;
+                    need_repaint = true;
+                    printf("ghidora: bootmenu focus=%s\n", bm_entries[selected].id);
+                } else if (key == BM_KEY_ENTER) {
+                    printf("ghidora: bootmenu selected=%s reason=key\n", bm_entries[selected].id);
                     goto done;
+                } else if (key >= BM_KEY_1 && key <= BM_KEY_5) {
+                    bootmenu_entry_t direct = (bootmenu_entry_t)(key - BM_KEY_1);
+                    if (direct < BOOTMENU_ENTRY_COUNT && bm_entries[direct].enabled) {
+                        selected = direct;
+                        printf("ghidora: bootmenu selected=%s reason=direct\n",
+                               bm_entries[selected].id);
+                        goto done;
+                    }
+                }
+            } else if (view == BM_VIEW_LOGS) {
+                if (key == BM_KEY_UP) {
+                    logs_scroll += 1;
+                    need_repaint = true;
+                } else if (key == BM_KEY_DOWN) {
+                    logs_scroll -= 1;
+                    if (logs_scroll < 0)
+                        logs_scroll = 0;
+                    need_repaint = true;
                 }
             }
         }
 
-        if (interacted && countdown_active) {
-            countdown_active = false;
-            need_repaint = true;
-        }
+        (void)interacted;
 
-        if (countdown_active) {
+        /* countdown only ticks on the boot view */
+        if (countdown_active && view == BM_VIEW_BOOT) {
             u64 elapsed_ms = ticks_to_msecs(get_ticks() - start_ticks);
             if (elapsed_ms >= timeout_ms) {
                 printf("ghidora: bootmenu selected=%s reason=timeout\n", bm_entries[selected].id);
@@ -586,14 +872,22 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
             }
         }
 
-        if (need_repaint) {
-            cursor_drawn = false; /* frame redraw wipes the cursor */
-            u32 pct = countdown_active ? last_pct : 0;
-            render_frame(selected, pct, countdown_active, start_ticks);
+        /* live views refresh on a cadence: logs tail moves, system stats tick */
+        if (!need_repaint && (view == BM_VIEW_LOGS || view == BM_VIEW_SYSTEM)) {
+            u64 since = ticks_to_msecs(get_ticks() - last_live_refresh);
+            u32 cadence = view == BM_VIEW_LOGS ? 700 : 1000;
+            if (since >= cadence && logs_scroll == 0) {
+                need_repaint = true;
+            }
         }
 
-        /* composite cursor if the pointer has ever reported */
-        if (pointer_alive) {
+        if (need_repaint) {
+            last_live_refresh = get_ticks();
+            REPAINT();
+        }
+
+        /* composite cursor on the boot view once the pointer is alive */
+        if (pointer_alive && view == BM_VIEW_BOOT) {
             int ry0_before = cursor_y, ry1_before = cursor_y + CURSOR_H * CURSOR_SCALE;
             cursor_save_and_draw(ptr_x, ptr_y);
             int ry0, ry1;
@@ -612,6 +906,7 @@ bootmenu_entry_t bootmenu_run_with_timeout(u32 timeout_ms)
 done:
     fb_set_active(true);
     return selected;
+#undef REPAINT
 }
 
 bootmenu_entry_t bootmenu_run(void)

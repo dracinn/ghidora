@@ -30,6 +30,13 @@ typedef enum {
     BM_KEY_3,
     BM_KEY_4,
     BM_KEY_5,
+    BM_KEY_UP,
+    BM_KEY_DOWN,
+    BM_KEY_TAB,
+    BM_KEY_ESC,
+    BM_KEY_F1,
+    BM_KEY_F2,
+    BM_KEY_F3,
 } bootmenu_key_t;
 
 typedef enum {
